@@ -13,6 +13,7 @@ permissions: {}
 
 concurrency:
   group: artifacts-${{ github.event_name == 'pull_request' && github.ref || 'publication' }}
+  queue: ${{ github.event_name == 'pull_request' && 'single' || 'max' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -40,6 +41,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
+      - name: Install stable Rust for build regressions
+        run: rustup toolchain install stable --profile minimal
       - name: Test release helpers
         run: node --test .github/scripts/*.test.mjs
       - name: Select registered artifacts

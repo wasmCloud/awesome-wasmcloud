@@ -1,8 +1,23 @@
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { artifact, contractVersion, loadCatalog, projectPath, run, semver, source, witVersion } from './lib/artifacts.mjs';
+
+export async function fetchComponentWit(item, cwd, execute = run) {
+  if (item.fetchWit ?? existsSync(join(cwd, 'wit'))) {
+    await execute('wash', ['wit', 'fetch'], { cwd, timeout: 180_000 });
+  }
+}
+
+export async function testComponent(cwd, target, features, execute = run) {
+  const { stdout } = await execute('rustc', ['-vV'], { cwd, timeout: 30_000 });
+  const host = /^host: (\S+)$/m.exec(stdout)?.[1];
+  if (!host) throw new Error('rustc did not report its native host target');
+  // Override project Cargo defaults so Wasm targets do not become test executables.
+  return execute('cargo', ['test', '--locked', '--target', host, '--target-dir', target, ...features],
+    { cwd, timeout: 600_000, maxBuffer: 8 << 20 });
+}
 
 export function validateWorld(item, wit, catalog, versionFor) {
   const declarations = new Set(wit.split(/\r?\n/).map(line => line.trim()));
@@ -43,14 +58,14 @@ async function main([id, ...extra]) {
       cpSync(cwd, join(staged, 'wit'), { recursive: true });
       await run('wash', ['wit', 'build', '--output-file', raw], { cwd: staged });
     } else {
-      await run('wash', ['wit', 'fetch'], { cwd, timeout: 180_000 });
+      await fetchComponentWit(item, cwd);
       const { stdout } = await run('cargo', ['metadata', '--locked', '--no-deps', '--format-version', '1'], { cwd, maxBuffer: 8 << 20 });
       const pkg = JSON.parse(stdout).packages?.find(p => resolve(p.manifest_path) === join(cwd, 'Cargo.toml'));
       version = pkg?.version;
       if (typeof version !== 'string' || !semver.test(version)) throw new Error('Cargo did not report the project package version');
       const target = resolve(cwd, 'target', `publish-${id}`);
       const features = item.features?.length ? ['--features', item.features.join(',')] : [];
-      await run('cargo', ['test', '--locked', '--target-dir', target, ...features], { cwd, timeout: 600_000, maxBuffer: 8 << 20 });
+      await testComponent(cwd, target, features);
       await run('cargo', ['build', '--locked', '--target', 'wasm32-wasip2', '--release', '--target-dir', target, ...features], { cwd, timeout: 600_000, maxBuffer: 8 << 20 });
       copyFileSync(join(target, 'wasm32-wasip2', 'release', `${item.binary}.wasm`), raw);
     }
