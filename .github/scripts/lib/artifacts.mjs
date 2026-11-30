@@ -9,9 +9,9 @@ const identifier = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const packageId = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*:[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 export const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/;
 const fields = new Set(['id', 'kind', 'releaseGroup', 'directory', 'package', 'smokeImports',
-  'fetchFrom', 'defaultRegistry', 'binary', 'features', 'contracts', 'imports', 'exports', 'forbiddenImports', 'license']);
+  'fetchFrom', 'defaultRegistry', 'binary', 'features', 'fetchWit', 'contracts', 'imports', 'exports', 'forbiddenImports', 'license']);
 const witFields = ['package', 'smokeImports', 'fetchFrom', 'defaultRegistry'];
-const componentFields = ['binary', 'features', 'contracts', 'imports', 'exports', 'forbiddenImports'];
+const componentFields = ['binary', 'features', 'fetchWit', 'contracts', 'imports', 'exports', 'forbiddenImports'];
 const interfaceId = /^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*@[^\s;]+$/;
 
 function directory(value) {
@@ -40,6 +40,7 @@ export function validateCatalog(entries) {
           (item.defaultRegistry !== undefined && typeof item.defaultRegistry !== 'boolean')) throw new Error(`Invalid WIT package: ${item.id}`);
     } else {
       if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(item.binary ?? '')) throw new Error('Expected a Cargo library binary name');
+      if (item.fetchWit !== undefined && typeof item.fetchWit !== 'boolean') throw new Error('fetchWit must be a boolean');
       for (const key of ['features', 'imports', 'exports', 'forbiddenImports']) {
         if (item[key] !== undefined && !strings(item[key], key === 'features' ? /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/ : interfaceId)) throw new Error(`Invalid ${key}`);
       }

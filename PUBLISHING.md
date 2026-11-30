@@ -7,6 +7,8 @@ host component plugin; the workflows and scripts contain no project-specific log
 Pull requests build and validate every registered artifact without publishing.
 Rust builds use stable, run native tests with their configured features,
 and compile the component for `wasm32-wasip2` with committed dependency locks.
+Native tests explicitly use Rust's host target, including when Cargo configuration
+sets a Wasm build target.
 
 ## Register artifacts
 
@@ -54,6 +56,11 @@ for their fully versioned interface requirements.
 Each variant has its own artifact id and image repository.
 A new entry's directory must contain the appropriate license file.
 
+Components fetch WIT dependencies automatically when their directory contains `wit/`.
+Components whose bindings come from crates can omit that directory.
+Set `fetchWit: true` to fetch using a custom WIT directory from wash configuration,
+or `fetchWit: false` to skip fetching explicitly.
+
 ## Versions and destinations
 
 A WIT declaration `package <namespace>:<name>@<version>;` publishes to
@@ -95,6 +102,8 @@ They also verify attestations from both GitHub and GHCR.
 New attestations must match the reusable workflow and source commit;
 reused WIT retains its original, verified repository provenance.
 Publication runs are serialized to protect immutable version checks.
+Up to 100 publication runs can wait without replacing a pending release;
+PR runs instead cancel outdated validation for the same PR.
 
 For an existing package, grant this repository's Actions write access in the
 package's settings before publishing from it.

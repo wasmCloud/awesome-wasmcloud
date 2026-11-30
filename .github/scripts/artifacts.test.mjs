@@ -69,6 +69,8 @@ test('catalog rejects unsafe paths, command-like features, duplicate destination
     e => e[0].misspelled = true,
     e => e[0].binary = 'unexpected',
     e => e[1].features = ['--all-features'],
+    e => e[1].fetchWit = 'false',
+    e => e[0].fetchWit = true,
     e => e[1].binary = '../escape',
     e => e[1].contracts = { missing: ['read'] },
     e => e[1].contracts = { queue: ['read'] },
