@@ -3,8 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fetchComponentWit, testComponent } from './build-artifact.mjs';
-import { run } from './lib/artifacts.mjs';
+import { fetchComponentWit, run, testComponent } from './build-artifact.mjs';
 
 test('crate-provided bindings do not require a WIT directory or a wash invocation', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'artifact-without-wit-'));
