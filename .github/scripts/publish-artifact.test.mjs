@@ -17,6 +17,17 @@ test('component tags select only their named release and match its Cargo version
   assert.throws(() => releaseTag('weather', '0.8.0', 'refs/heads/main', 'bad-sha'));
 });
 
+test('release names containing -v do not collide with another component prefix', () => {
+  for (const name of ['weather-view', 'weather-v2']) {
+    const ref = `refs/tags/${name}-v0.8.0`;
+    assert.equal(releaseTag('weather', '0.8.0', ref, sha), null);
+    assert.equal(releaseTag(name, '0.8.0', ref, sha), '0.8.0');
+    assert.throws(() => releaseTag(name, '0.9.0', ref, sha), /Cargo package version/);
+  }
+  assert.equal(releaseTag('weather', '1.0.0-rc-v2.3.4', 'refs/tags/weather-v1.0.0-rc-v2.3.4', sha), '1.0.0-rc-v2.3.4');
+  assert.throws(() => releaseTag('weather', '0.8.0', 'refs/tags/weather-vnext', sha), /name.*version/);
+});
+
 test('only absent or identical artifacts can be published without a version change', () => {
   assert.equal(classify(404), 'push');
   assert.equal(classify(200, manifest, digest), 'attest');

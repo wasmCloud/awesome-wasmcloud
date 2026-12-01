@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,10 +18,22 @@ export async function testComponent(cwd, target, features, execute = run) {
   return execute('cargo', ['test', '--locked', '--target', host, '--target-dir', target, ...features], { cwd, timeout: 600_000, maxBuffer: 8 << 20 });
 }
 
+export function componentTarget(pkg) {
+  const library = pkg?.targets.find(t => t.crate_types.includes('cdylib'));
+  if (library) return { name: library.name, args: ['--lib'] };
+  const binaries = pkg?.targets.filter(t => t.kind.includes('bin')) ?? [];
+  const binary = pkg?.default_run ? binaries.find(t => t.name === pkg.default_run)
+    : binaries.length === 1 ? binaries[0] : undefined;
+  if (!binary) throw new Error(binaries.length > 1
+    ? 'Multiple executables: set default-run in Cargo.toml to select the component'
+    : 'Project has no component library or selected executable');
+  return { name: binary.name, args: ['--bin', binary.name] };
+}
+
 async function main([kind, directory, output, feature, ...extra]) {
   if (!['wit', 'component'].includes(kind) || !directory || !output || extra.length ||
       (feature && !/^[a-zA-Z0-9_-]+$/.test(feature))) throw new Error('Usage: build-artifact.mjs <wit|component> <directory> <output.wasm> [feature]');
-  const cwd = resolve(directory);
+  const cwd = realpathSync(directory);
   const staged = mkdtempSync(join(tmpdir(), 'artifact-build-'));
   const raw = join(staged, 'raw.wasm');
   const source = 'https://github.com/wasmCloud/awesome-wasmcloud';
@@ -40,16 +52,13 @@ async function main([kind, directory, output, feature, ...extra]) {
       await fetchComponentWit({ fetchWit: fetchWit ? fetchWit === 'true' : undefined }, cwd);
       const { stdout } = await run('cargo', ['metadata', '--locked', '--no-deps', '--format-version', '1'], { cwd, maxBuffer: 8 << 20 });
       const pkg = JSON.parse(stdout).packages?.find(p => resolve(p.manifest_path) === join(cwd, 'Cargo.toml'));
-      const library = pkg?.targets.find(t => t.crate_types.includes('cdylib'));
-      const binary = pkg?.targets.find(t => t.kind.includes('bin') && (!pkg.default_run || t.name === pkg.default_run));
-      const target = library ?? binary;
-      if (!target) throw new Error('Project has no component library or executable');
+      const target = componentTarget(pkg);
       version = pkg.version;
       const targetDir = join(cwd, 'target', `publish-${feature || 'default'}`);
       const features = feature ? ['--features', feature] : [];
       await testComponent(cwd, targetDir, features);
       await run('cargo', ['build', '--locked', '--target', 'wasm32-wasip2', '--release', '--target-dir', targetDir,
-        ...(library ? ['--lib'] : ['--bin', target.name]), ...features], { cwd, timeout: 600_000, maxBuffer: 8 << 20 });
+        ...target.args, ...features], { cwd, timeout: 600_000, maxBuffer: 8 << 20 });
       copyFileSync(join(targetDir, 'wasm32-wasip2', 'release', `${target.name}.wasm`), raw);
     }
     if (!version) throw new Error('Artifact has no package version');

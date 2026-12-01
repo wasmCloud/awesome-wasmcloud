@@ -14,8 +14,10 @@ export function releaseTag(name, version, ref, sha, wit = false) {
   if (!/^[a-f0-9]{40}$/.test(sha) || !/^[a-z][a-z0-9-]*$/.test(name) || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error('Invalid artifact identity');
   if (ref === 'refs/heads/main') return wit ? version : `sha-${sha}`;
   if (!wit && ref.startsWith('refs/tags/')) {
-    if (!ref.startsWith(`refs/tags/${name}-v`)) return null;
-    if (ref !== `refs/tags/${name}-v${version}`) throw new Error('Release tag must match the Cargo package version');
+    const release = /^refs\/tags\/([a-z][a-z0-9-]*)-v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(ref);
+    if (!release) throw new Error('Release tag must use <name>-v<version>');
+    if (release[1] !== name) return null;
+    if (release[2] !== version) throw new Error('Release tag must match the Cargo package version');
     return version;
   }
   throw new Error('Publication requires main or a matching component release tag');
