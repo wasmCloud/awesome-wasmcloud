@@ -9,6 +9,8 @@ Publishing uses two workflow matrices:
 
 Pull requests build and validate the entries without publishing.
 Rust builds use stable, test on the native host, and compile for `wasm32-wasip2`.
+Library components use their `cdylib` target.
+For binary components with multiple executables, select one with Cargo's `default-run` setting.
 Projects without a local `wit/` directory skip WIT fetching.
 The build helper accepts `FETCH_WIT=true` or `false` for custom component layouts
 and `WIT_PROJECT` for a WIT package's dependency-fetching project.
@@ -34,7 +36,8 @@ Existing packages must grant this repository's Actions write access.
 If a new package is private, make it public and rerun its failed publish job.
 Publication runs queue without replacing pending releases; outdated PR runs cancel.
 
-The build and registry commands can also run locally:
+With stable Rust, its `wasm32-wasip2` target, wash, and wasm-tools installed,
+the build and registry commands can also run locally:
 
 ```console
 node .github/scripts/build-artifact.mjs component path/to/project dist/my-plugin.wasm

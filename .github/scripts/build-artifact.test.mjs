@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { fetchComponentWit, run, testComponent } from './build-artifact.mjs';
+import { componentTarget, fetchComponentWit, run, testComponent } from './build-artifact.mjs';
 
 test('crate-provided bindings do not require a WIT directory or a wash invocation', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'artifact-without-wit-'));
@@ -67,4 +68,48 @@ test('missing native target information fails before Cargo executes', async () =
     assert.equal(command, 'rustc');
     return { stdout: 'rustc version only\n' };
   }), /native host target/);
+});
+
+test('Cargo target selection rejects ambiguous binaries and honors default-run', { timeout: 30_000 }, async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'artifact-targets-'));
+  const manifest = selection => `[package]\nname="artifact-targets"\nversion="0.1.0"\nedition="2021"\n${selection}\n[workspace]\n`;
+  const metadata = async () => {
+    const { stdout } = await run('cargo', ['metadata', '--locked', '--no-deps', '--format-version', '1'], { cwd });
+    return JSON.parse(stdout).packages[0];
+  };
+  try {
+    mkdirSync(join(cwd, 'src', 'bin'), { recursive: true });
+    for (const name of ['admin-helper', 'weather']) writeFileSync(join(cwd, 'src', 'bin', `${name}.rs`), 'fn main() {}\n');
+    writeFileSync(join(cwd, 'Cargo.toml'), manifest(''));
+    await run('cargo', ['generate-lockfile'], { cwd });
+    assert.throws(() => componentTarget(undefined), /no component/);
+    const ambiguous = await metadata();
+    assert.throws(() => componentTarget(ambiguous), /default-run/);
+    writeFileSync(join(cwd, 'Cargo.toml'), manifest('default-run="weather"'));
+    assert.deepEqual(componentTarget(await metadata()), { name: 'weather', args: ['--bin', 'weather'] });
+    writeFileSync(join(cwd, 'Cargo.toml'), manifest(''));
+    rmSync(join(cwd, 'src', 'bin', 'admin-helper.rs'));
+    assert.deepEqual(componentTarget(await metadata()), { name: 'weather', args: ['--bin', 'weather'] });
+    writeFileSync(join(cwd, 'src', 'bin', 'admin-helper.rs'), 'fn main() {}\n');
+    writeFileSync(join(cwd, 'src', 'lib.rs'), 'pub fn library() {}\n');
+    writeFileSync(join(cwd, 'Cargo.toml'), manifest('') + '\n[lib]\ncrate-type=["cdylib","rlib"]\n');
+    assert.deepEqual(componentTarget(await metadata()), { name: 'artifact_targets', args: ['--lib'] });
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
+test('a component builds through a symlink to its project directory', { timeout: 120_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'artifact-symlink-'));
+  try {
+    const source = join(root, 'source'), alias = join(root, 'alias'), output = join(root, 'component.wasm');
+    mkdirSync(join(source, 'src'), { recursive: true });
+    writeFileSync(join(source, 'Cargo.toml'), '[package]\nname="symlink-component"\nversion="0.1.0"\nedition="2021"\n[lib]\ncrate-type=["cdylib","rlib"]\n[workspace]\n');
+    writeFileSync(join(source, 'src', 'lib.rs'), 'pub fn works() {}\n');
+    await run('cargo', ['generate-lockfile'], { cwd: source });
+    symlinkSync(source, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    await run(process.execPath, [fileURLToPath(new URL('./build-artifact.mjs', import.meta.url)), 'component', alias, output], {
+      timeout: 120_000, env: { ...process.env, EXPECT: '' },
+    });
+    const { stdout } = await run('wasm-tools', ['metadata', 'show', '--json', output]);
+    assert.equal(JSON.parse(stdout).component.metadata.version, '0.1.0');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
