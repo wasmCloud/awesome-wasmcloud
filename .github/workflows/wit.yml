@@ -1,0 +1,129 @@
+name: Publish WIT
+
+on:
+  pull_request:
+    paths:
+      - host-plugins/component/**
+      - wit/**
+      - .github/scripts/**
+      - .github/workflows/wit.yml
+  push:
+    branches:
+      - main
+    paths:
+      - host-plugins/component/**
+      - wit/**
+      - .github/scripts/**
+      - .github/workflows/wit.yml
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: wit-${{ github.event_name == 'pull_request' && github.ref || 'publication' }}
+  queue: ${{ github.event_name == 'pull_request' && 'single' || 'max' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  WASH_VERSION: v2.12.2
+  WASM_TOOLS_VERSION: 1.262.0
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: &packages
+        include:
+          - name: couchbase
+            path: host-plugins/component/couchbase/interface
+            image: ghcr.io/wasmcloud/interfaces/wasmcloud/couchbase
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - uses: wasmCloud/setup-wash-action@47756fa211cc82f392c57e39504f43ef46fc0b3e # v2.1.0
+        with:
+          wash-version: ${{ env.WASH_VERSION }}
+      - uses: bytecodealliance/actions/wasm-tools/setup@9152e710e9f7182e4c29ad218e4f335a7b203613 # v1.1.3
+        with:
+          version: ${{ env.WASM_TOOLS_VERSION }}
+      - name: Build WIT and reject changes to published versions
+        env:
+          PROJECT: ${{ matrix.path }}
+          FILE: dist/${{ matrix.name }}.wasm
+          IMAGE: ${{ matrix.image }}
+        run: |
+          node .github/scripts/build-artifact.mjs wit "$PROJECT" "$FILE"
+          node .github/scripts/publish-artifact.mjs check "$IMAGE" "$FILE" --wit
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wit-${{ matrix.name }}
+          path: dist/${{ matrix.name }}.wasm
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: >-
+      github.repository == 'wasmCloud/awesome-wasmcloud' &&
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    strategy:
+      fail-fast: false
+      matrix: *packages
+    env:
+      IMAGE: ${{ matrix.image }}
+      FILE: dist/${{ matrix.name }}.wasm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wit-${{ matrix.name }}
+          path: dist
+      - uses: wasmCloud/setup-wash-action@47756fa211cc82f392c57e39504f43ef46fc0b3e # v2.1.0
+        with:
+          wash-version: ${{ env.WASH_VERSION }}
+      - uses: bytecodealliance/actions/wasm-tools/setup@9152e710e9f7182e4c29ad218e4f335a7b203613 # v1.1.3
+        with:
+          version: ${{ env.WASM_TOOLS_VERSION }}
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish WIT to GHCR
+        id: push
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node .github/scripts/publish-artifact.mjs push "$IMAGE" "$FILE" --wit
+      - name: Attest build provenance
+        if: steps.push.outputs.attest == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ matrix.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - name: Verify published WIT and attestation
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node .github/scripts/publish-artifact.mjs verify "$IMAGE" "$FILE" --wit
+          gh attestation verify "oci://${IMAGE}@${DIGEST}" --repo "$GITHUB_REPOSITORY"
+          gh attestation verify "oci://${IMAGE}@${DIGEST}" --repo "$GITHUB_REPOSITORY" --bundle-from-oci
