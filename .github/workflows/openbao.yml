@@ -1,0 +1,40 @@
+name: OpenBao and Vault compatibility
+on:
+  pull_request:
+    paths:
+      - host-plugins/component/openbao/**
+      - tests/component-build.mjs
+      - .github/workflows/openbao.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compatibility:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: wasmCloud/wasmCloud
+          ref: b1d5462407a197c581d6c9ec017be26a9b613c6e
+          path: runtime-source
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - name: Install Rust and Wasm target
+        run: rustup toolchain install stable --profile minimal --target wasm32-wasip2
+      - uses: wasmCloud/setup-wash-action@47756fa211cc82f392c57e39504f43ef46fc0b3e # v2.1.0
+        with:
+          wash-version: v2.12.2
+      - name: Verify provider and broker against both backends
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: node host-plugins/component/openbao/verification/run.mjs --runtime-source runtime-source

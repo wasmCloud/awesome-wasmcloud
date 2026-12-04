@@ -1,0 +1,11 @@
+package wasmcloud:openbao-secret-source@0.1.0;
+
+/// Only the host may invoke this export. Workloads use the native
+/// wasmcloud:secrets plugin, which receives these values at bind time.
+world openbao-secret-source {
+    import wasi:config/store@0.2.0-rc.1;
+    import wasi:http/types@0.3.0;
+    import wasi:http/client@0.3.0;
+    import wasi:clocks/monotonic-clock@0.3.0;
+    export wasmcloud:host/secret-source@0.1.7;
+}

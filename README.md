@@ -47,6 +47,7 @@ Capabilities built as [WebAssembly components](https://wasmcloud.com/docs/runtim
 - [couchbase-wasi-sockets-p3](host-plugins/component/couchbase-wasi-sockets-p3/) (hosted): The recommended implementation of `wasmcloud:couchbase@0.3.0`. Speaks Couchbase's KV binary protocol directly over `wasi:sockets@0.3.0`, with no SDK and no gateway in front of the cluster. Every socket operation is awaited, so concurrent calls interleave rather than queueing behind one another.
 - [couchbase](host-plugins/component/couchbase/) (hosted): Serves `wasmcloud:couchbase@0.3.0` — document CRUD and SQL++ queries — over the Couchbase Capella Data API using `wasi:http/client@0.3.0`. Written in Rust, with separate document read/write grants, streamed SQL++ rows and per-workload credentials through the `wasmcloud:host/workload-lifecycle` bind hook.
 - [tls-client](host-plugins/component/tls-client/) (hosted): Wraps a WASI TCP connection with host-provided TLS from a host component plugin. Includes a caller and certificate, transport completion, and egress failure tests.
+- [openbao](host-plugins/component/openbao/) (hosted): Supplies owner-scoped OpenBao or Vault KV v2 secrets to the host broker through `wasmcloud:host/secret-source@0.1.7`. Includes a caller workload and real OpenBao/Vault compatibility tests.
 
 ## Workload Examples
 
