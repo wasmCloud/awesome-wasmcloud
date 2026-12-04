@@ -1,0 +1,25 @@
+[package]
+name = "openbao-secret-source"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Owner-scoped OpenBao and Vault KV v2 secret source for wasmCloud"
+repository = "https://github.com/wasmCloud/awesome-wasmcloud"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+base64 = "0.23"
+serde_json = "1"
+url = "2"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wit-bindgen = { version = "0.63.0", features = ["async-spawn", "inter-task-wakeup"] }
+
+[profile.release]
+lto = true
+opt-level = "s"
+strip = true
+
+[workspace]

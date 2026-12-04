@@ -1,0 +1,7 @@
+package example:openbao@0.1.0;
+world example {
+    import wasi:http/types@0.3.0;
+    import wasmcloud:secrets/store@2.1.0;
+    import wasmcloud:secrets/reveal@2.1.0;
+    export wasi:http/handler@0.3.0;
+}

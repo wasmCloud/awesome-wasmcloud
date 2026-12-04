@@ -43,6 +43,10 @@ jobs:
       fail-fast: false
       matrix: &components
         include:
+          - name: openbao
+            path: host-plugins/component/openbao
+            image: ghcr.io/wasmcloud/components/openbao
+            expect: export wasmcloud:host/secret-source@0.1.7;
           - name: couchbase
             path: host-plugins/component/couchbase
             image: ghcr.io/wasmcloud/components/couchbase
