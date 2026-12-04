@@ -39,6 +39,7 @@ jobs:
           cargo test --locked --features tls --manifest-path host-plugins/component/couchbase-wasi-sockets-p3/Cargo.toml
           cargo test --locked --manifest-path host-plugins/component/tls-client/Cargo.toml
           cargo test --locked --manifest-path host-plugins/component/openbao/Cargo.toml
+          cargo test --locked --manifest-path host-plugins/component/openbao/example/Cargo.toml
       - name: Test verification runners
         run: |
           node --check tests/verify-components.mjs

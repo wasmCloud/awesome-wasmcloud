@@ -10,10 +10,19 @@ pub enum Failure {
     Invalid(&'static str),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum Secret {
     String(String),
     Bytes(Vec<u8>),
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::String(_) => "String([redacted])",
+            Self::Bytes(_) => "Bytes([redacted])",
+        })
+    }
 }
 
 // Deliberately no Debug: config contains the backend token.
@@ -203,6 +212,17 @@ pub fn decode(status: u16, body: &[u8], keys: &[String]) -> Result<Vec<(String, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn debug_does_not_disclose_text_or_binary_secrets() {
+        assert_eq!(
+            format!("{:?}", Secret::String("private-value".into())),
+            "String([redacted])"
+        );
+        assert_eq!(
+            format!("{:?}", Secret::Bytes(b"private-key".to_vec())),
+            "Bytes([redacted])"
+        );
+    }
     fn config() -> Config {
         Config::parse(&BTreeMap::from([
             ("address".into(), "https://bao.example:8200".into()),

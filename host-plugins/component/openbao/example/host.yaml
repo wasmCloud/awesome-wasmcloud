@@ -6,7 +6,7 @@ secrets:
   app-secrets:
     plugin: openbao
     keys:
-      db-password: password
+      api-key: password
     workloads:
       - namespace: billing
         kind: WorkloadDeployment

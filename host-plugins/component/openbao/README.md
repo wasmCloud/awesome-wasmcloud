@@ -54,8 +54,8 @@ secret/wasmcloud/billing/WorkloadDeployment/api/<controller-uid>
 
 The HTTP read is `GET /v1/<mount>/data/<prefix>/.../<uid>`. The catalog's
 backend keys select fields in that document, rather than paths. For example,
-`db-password: password` delivers its `password` field to the native broker as
-`db-password`. One resolve reads one document and returns every requested
+`api-key: password` delivers its `password` field to the native broker as
+`api-key`. One resolve reads one document and returns every requested
 field or an error; extra document fields are never returned. Strings remain
 strings. Binary material uses a field value such as `{"base64":"AP8="}` and
 becomes the WIT `bytes` variant. Other JSON types are rejected.
@@ -102,6 +102,10 @@ The file is read through a static `secrets:` source at plugin load; the token
 is delivered only to this source's `wasi:config` view. Workloads never receive
 it. `allowedHosts` must allow the backend origin on the source plugin itself.
 Configure HTTPS and a certificate trusted by the host for remote backends.
+For a private CA, start `wash host` with
+`--http-client-ca-path /etc/wasmcloud/ca/bao.pem`; this configures trust for
+outbound component HTTP. Certificate-chain, validity, and hostname checks stay
+enabled. The source sends its backend token only after the verified handshake.
 
 The host fragment grants `app-secrets` to the `billing` namespace's
 `WorkloadDeployment/api` owner. Add `uid` to pin the grant to one controller
@@ -113,10 +117,14 @@ its bind.
 The [caller world](example/wit/world.wit) imports `store` and `reveal` from
 `wasmcloud:secrets@2.1.0` and exports a WASI HTTP handler. Declare HTTP ingress
 and those secrets interfaces on the workload, with no inline secret config.
-The [caller implementation](example/src/lib.rs) reads `db-password` and returns
-the test value over HTTP for demonstration. Applications should use the value
-for their backend operation. The verification command below deploys this
-caller twice under one owner and also checks ungranted workloads.
+The [caller implementation](example/src/component.rs) reads `api-key` and uses
+it to authenticate an `Authorization: Bearer <api-key>` request. It returns
+`authenticated` on success and HTTP 401 for missing or incorrect credentials,
+without putting the key in a response. The comparison uses `subtle` to compare
+equal-length secret bytes in constant time; empty keys and duplicate headers
+are rejected. Use HTTPS ingress when exposing this endpoint. The verification
+command below deploys this caller twice under one owner, checks withheld
+grants, and proves rotation by which key each replica accepts.
 
 ## Configuration
 
@@ -152,6 +160,7 @@ From this directory:
 
 ```sh
 cargo test --locked
+cargo test --locked --manifest-path example/Cargo.toml
 node verification/run.mjs --runtime-source /path/to/wasmCloud
 ```
 
@@ -169,4 +178,6 @@ withheld grants, and rotation reaching only a new bind. These checks establish
 KV v2 compatibility for the tested releases. Raw HTTP peers also check
 truncated bodies, the size limit, invalid JSON, redirect refusal, and deadlines
 for both stalled and trickling responses. The suite does not certify general
-Vault compliance.
+Vault compliance. Separate HTTPS fixtures verify trusted certificates and
+reject untrusted, expired, and hostname-mismatched certificates before the
+backend token reaches the peer. Cleanup errors fail verification.

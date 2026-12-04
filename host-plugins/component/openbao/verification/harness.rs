@@ -197,7 +197,7 @@ async fn real_openbao_and_vault_compatibility() -> Result<()> {
         )]);
         let bindings = PluginBindings::new().with_plugin(
             PluginBindingSet::new("wasmcloud-secrets").with_base_secrets(HashMap::from([(
-                "db-password".into(),
+                "api-key".into(),
                 PluginSecretRef {
                     source: "app-secrets".into(),
                     plugin: "openbao".into(),
@@ -316,14 +316,33 @@ async fn real_openbao_and_vault_compatibility() -> Result<()> {
                 "{}",
                 started.workload_status.message
             );
-            let response = client
-                .get(format!("http://{addr}/"))
-                .header("Host", name)
-                .send()
-                .await?;
-            assert_eq!(response.status().as_u16(), expected);
-            if expected == 200 {
-                assert_eq!(response.text().await?, "alpha");
+            for (credential, authenticated) in
+                [(None, false), (Some("wrong"), false), (Some("alpha"), true)]
+            {
+                let mut req = client.get(format!("http://{addr}/")).header("Host", name);
+                if let Some(credential) = credential {
+                    req = req.bearer_auth(credential);
+                }
+                let response = req.send().await?;
+                let status = if expected != 200 {
+                    expected
+                } else if authenticated {
+                    200
+                } else {
+                    401
+                };
+                assert_eq!(response.status().as_u16(), status);
+                if status == 401 {
+                    assert_eq!(response.headers()["www-authenticate"], "Bearer");
+                }
+                let body = response.text().await?;
+                assert!(
+                    !body.contains("alpha") && !body.contains("bravo"),
+                    "credential leaked in response"
+                );
+                if status == 200 {
+                    assert_eq!(body, "authenticated");
+                }
             }
         }
         write(&client, &address, &prefix, "owner-a", "rotated").await?;
@@ -337,14 +356,6 @@ async fn real_openbao_and_vault_compatibility() -> Result<()> {
             SecretValue::new("rotated")
         );
         // Existing bind keeps its snapshot; a new replica gets the rotated value.
-        let old = client
-            .get(format!("http://{addr}/"))
-            .header("Host", "replica-a")
-            .send()
-            .await?
-            .text()
-            .await?;
-        assert_eq!(old, "alpha");
         assert_eq!(
             host.workload_start(caller("new-replica", Some("owner-a"))?)
                 .await?
@@ -352,16 +363,28 @@ async fn real_openbao_and_vault_compatibility() -> Result<()> {
                 .workload_state,
             WorkloadState::Running
         );
-        assert_eq!(
-            client
+        for (name, credential, status) in [
+            ("replica-a", "alpha", 200),
+            ("replica-a", "rotated", 401),
+            ("new-replica", "alpha", 401),
+            ("new-replica", "rotated", 200),
+        ] {
+            let response = client
                 .get(format!("http://{addr}/"))
-                .header("Host", "new-replica")
+                .header("Host", name)
+                .bearer_auth(credential)
                 .send()
-                .await?
-                .text()
-                .await?,
-            "rotated"
-        );
+                .await?;
+            assert_eq!(response.status().as_u16(), status);
+            let body = response.text().await?;
+            assert!(
+                !body.contains("alpha") && !body.contains("rotated"),
+                "credential leaked in response"
+            );
+            if status == 200 {
+                assert_eq!(body, "authenticated");
+            }
+        }
         client
             .delete(format!(
                 "{address}/v1/secret/data/{prefix}/billing/WorkloadDeployment/api/owner-a"
@@ -499,6 +522,138 @@ async fn http_completion_limits_and_deadlines() -> Result<()> {
         } else {
             server.abort();
         }
+    }
+    Ok(())
+}
+
+/// TLS must authenticate the peer before the source sends its backend token.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn https_validates_certificates_before_sending_credentials() -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::{
+        TlsAcceptor,
+        rustls::{ClientConfig, RootCertStore, ServerConfig, pki_types::PrivatePkcs8KeyDer},
+    };
+    use wash_runtime::host::http::DefaultOutgoingHandler;
+
+    wash_runtime::init_crypto();
+    for case in ["trusted", "untrusted", "wrong-hostname", "expired"] {
+        let mut params = rcgen::CertificateParams::new(vec![
+            if case == "wrong-hostname" {
+                "other.example"
+            } else {
+                "127.0.0.1"
+            }
+            .into(),
+        ])?;
+        if case == "expired" {
+            params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+            params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+        }
+        let key = rcgen::KeyPair::generate()?;
+        let cert = params.self_signed(&key)?;
+        let config = ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+            )?;
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let mut roots = RootCertStore::empty();
+        if case == "untrusted" {
+            roots.add(
+                rcgen::generate_simple_self_signed(vec!["unrelated.example".into()])?
+                    .cert
+                    .der()
+                    .clone(),
+            )?;
+        } else {
+            roots.add(cert.der().clone())?;
+        }
+        let tls = Arc::new(
+            ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = format!("https://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await?;
+            let Ok(mut stream) = acceptor.accept(socket).await else {
+                return Ok::<_, anyhow::Error>(false);
+            };
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await?);
+                anyhow::ensure!(request.len() < 16384, "unexpected request size");
+            }
+            let request = String::from_utf8(request)?;
+            anyhow::ensure!(
+                request
+                    .lines()
+                    .any(|line| line.eq_ignore_ascii_case("x-vault-token: fixture-token")),
+                "expected backend token"
+            );
+            let body = r#"{"data":{"data":{"password":"tls-secret"}}}"#;
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await?;
+            stream.shutdown().await?;
+            Ok(true)
+        });
+        let engine = engine()?;
+        let ingress = Ingress::builder(DynamicRouter::default(), "127.0.0.1:0".parse()?)
+            .outgoing_handler(DefaultOutgoingHandler::with_tls_config(tls))
+            .build()
+            .await?;
+        let builder = HostBuilder::new()
+            .with_engine(engine.clone())
+            .with_http_handler(Arc::new(ingress));
+        let plugin = Arc::new(
+            source(
+                &engine,
+                &address,
+                "fixture-token",
+                "wasmcloud",
+                true,
+                builder.host_ref(),
+            )
+            .await?,
+        );
+        let host = builder
+            .with_plugin(plugin.clone())?
+            .build()?
+            .start()
+            .await?;
+        let result = plugin
+            .secret_source()
+            .unwrap()
+            .resolve(request(Some("owner-a"), &["password"]))
+            .await;
+        if case == "trusted" {
+            assert_eq!(
+                result?.get("password"),
+                Some(&SecretValue::new("tls-secret"))
+            );
+        } else {
+            assert!(
+                matches!(result, Err(SecretSourceError::Unavailable(_))),
+                "{case}: {result:?}"
+            );
+        }
+        let received_token = tokio::time::timeout(Duration::from_secs(3), server).await???;
+        assert_eq!(
+            received_token,
+            case == "trusted",
+            "{case}: credentials reached an unauthenticated peer"
+        );
+        host.stop().await?;
     }
     Ok(())
 }

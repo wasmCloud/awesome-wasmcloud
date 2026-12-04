@@ -72,7 +72,10 @@ async function main() {
     // Attempt every cleanup even if one container has already exited.
     for (const id of containers.reverse()) {
       try { docker(['rm', '-f', id]); }
-      catch (error) { console.error(`Container cleanup failed: ${error.message}`); }
+      catch (error) {
+        console.error(`Container cleanup failed: ${error.message}`);
+        process.exitCode = 1;
+      }
     }
     await rm(harness, { recursive: true, force: true });
   }
