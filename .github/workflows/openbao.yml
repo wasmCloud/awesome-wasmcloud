@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: wasmCloud/wasmCloud
-          ref: b1d5462407a197c581d6c9ec017be26a9b613c6e
+          ref: d1ffd08c4dca28b39b6146bbde123b3ac8c395ed # v2.14.0
           path: runtime-source
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -33,7 +33,7 @@ jobs:
         run: rustup toolchain install stable --profile minimal --target wasm32-wasip2
       - uses: wasmCloud/setup-wash-action@47756fa211cc82f392c57e39504f43ef46fc0b3e # v2.1.0
         with:
-          wash-version: v2.12.2
+          wash-version: v2.14.0
       - name: Verify provider and broker against both backends
         env:
           RUSTUP_TOOLCHAIN: stable

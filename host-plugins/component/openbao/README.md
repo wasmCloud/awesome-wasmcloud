@@ -22,14 +22,16 @@ This follows the host-source pattern in the
 with a new KV v2 implementation and owner-based scoping. It requires a runtime
 with `host-component-plugins` and `wasi-config` enabled and the owner-aware
 host contract. Tested against wasmCloud
-[`b1d5462407a197c581d6c9ec017be26a9b613c6e`](https://github.com/wasmCloud/wasmCloud/commit/b1d5462407a197c581d6c9ec017be26a9b613c6e),
-using wash 2.7.0 to build and wit-bindgen 0.63.0. Older runtimes using host WIT
-0.1.6 lack the owner field and cannot load this source.
+[v2.14.0](https://github.com/wasmCloud/wasmCloud/releases/tag/v2.14.0)
+(`d1ffd08c4dca28b39b6146bbde123b3ac8c395ed`), using wash 2.14.0 to build and
+wit-bindgen 0.63.0. Older runtimes using host WIT 0.1.6 lack the owner field
+and cannot load this source. [Workload references](#choose-how-workloads-get-secrets)
+need wasmCloud 2.14 or later; entry-level grants work from 2.13.
 
 ## Build
 
 Install Rust with `wasm32-wasip2`, wash, and (for verification) Node.js 22+,
-Docker, and a wasmCloud source checkout at the revision above.
+Docker, and a wasmCloud source checkout at the release above.
 
 ```sh
 wash build
@@ -115,8 +117,11 @@ keys. A granted workload whose document or requested field is missing fails
 its bind.
 
 The [caller world](example/wit/world.wit) imports `store` and `reveal` from
-`wasmcloud:secrets@2.1.0` and exports a WASI HTTP handler. Declare HTTP ingress
-and those secrets interfaces on the workload, with no inline secret config.
+`wasmcloud:secrets@2.1.0` and exports a WASI HTTP handler. With an
+entry-level grant, declare HTTP ingress and those secrets interfaces on the
+workload, with no inline secret config. With a
+[workload reference](#choose-how-workloads-get-secrets), declare only HTTP
+ingress and name the entry with `pluginSecretFrom`.
 The [caller implementation](example/src/component.rs) reads `api-key` and uses
 it to authenticate an `Authorization: Bearer <api-key>` request. It returns
 `authenticated` on success and HTTP 401 for missing or incorrect credentials,
@@ -125,6 +130,95 @@ equal-length secret bytes in constant time; empty keys and duplicate headers
 are rejected. Use HTTPS ingress when exposing this endpoint. The verification
 command below deploys this caller twice under one owner, checks withheld
 grants, and proves rotation by which key each replica accepts.
+
+## Choose how workloads get secrets
+
+The source plugin is the same either way. What changes is who decides which
+keys a workload receives, and under what names.
+
+**Entry-level grant.** [example/host.yaml](example/host.yaml) lists the
+catalog entry on the native `wasmcloud-secrets` plugin
+(`secretFrom: [app-secrets]`). Every workload the entry's `workloads` grant
+admits receives every key of the entry, under the entry's names. The
+workload declares the `wasmcloud:secrets` interfaces under `hostInterfaces`
+and names no secrets itself.
+
+**Workload references** (wasmCloud 2.14+).
+[example/host-references.yaml](example/host-references.yaml) publishes the
+same entry and grant but does not list it on `wasmcloud-secrets`. Each
+Workload names the entry with `pluginSecretFrom` and selects keys, optionally
+renaming them, as in
+[example/workload-deployment.yaml](example/workload-deployment.yaml):
+
+```yaml
+pluginSecretFrom:
+  - name: app-secrets
+    keys:
+      - key: db-password   # the entry's key
+        as: api-key        # what the caller's store.get asks for
+```
+
+The host checks the grant, then asks this source for the values. The
+operator passes only the entry's name; values never pass through it or a
+Kubernetes Secret. The workload needs no `wasmcloud:secrets` entry under
+`hostInterfaces`, because its component's own `store`/`reveal` imports bind.
+
+| | Entry-level grant | Workload references |
+| --- | --- | --- |
+| Runtime | wasmCloud 2.13+ | wasmCloud 2.14+ host and operator |
+| Who picks the keys | Platform, in host config | Platform grants; each workload selects |
+| What a granted workload gets | Every key of the entry | Only the keys it names |
+| Key names | Fixed by the entry; code must match | Renamed per workload with `as` |
+| Workload spec | `wasmcloud:secrets` in `hostInterfaces` | `pluginSecretFrom`, no `hostInterfaces` entry |
+| Workload outside the grant | Starts; `store.get` returns not-found | Fails to start |
+| Unknown entry or key | Host config error | Workload fails to start |
+
+Pros of entry-level grants:
+
+- Works on 2.13 hosts, so it fits mixed or older fleets.
+- Workload manifests carry no secret wiring at all, so a platform team keeps
+  every secret decision in host config.
+- A grant that admits many workloads hands them all the same names, which is
+  simple when they share one convention.
+
+Cons of entry-level grants:
+
+- No per-workload least privilege: a workload that needs one key still
+  receives every key the entry lists.
+- Code must use the entry's key names. A workload expecting `api-key` cannot
+  read an entry that calls it `db-password` without a code or config change.
+- Giving one application a new key means changing host config that every
+  granted workload sees.
+- A workload outside the grant still starts, and only notices at the first
+  `store.get`.
+
+Pros of workload references:
+
+- Least privilege: each workload receives only the keys it names.
+- Renaming with `as` maps a shared entry onto the names existing code
+  already reads, with no code change.
+- The application's manifest records exactly which secrets it uses, so the
+  choice is reviewable next to the code, while the platform still owns the
+  grant.
+- Misconfiguration fails at start: an unknown entry or key, or a workload
+  outside the grant, fails to start instead of running without its secret.
+- The operator places such workloads only on hosts that advertise
+  `plugin-secret-refs`.
+
+Cons of workload references:
+
+- Every host and the operator must run 2.14 or later.
+- An unknown entry, an ungranted entry, and an entry reserved for a host
+  plugin (one another plugin such as `wasmcloud-postgres` binds) return the
+  same error on purpose, so the message does not say which one it was.
+- Every host the workload can land on must serve the entry. When host groups
+  carry different catalogs, add a `hostSelector`.
+- Each workload spec has one more block to keep in sync with the catalog.
+
+In both modes the `workloads` grant is the security boundary, and a workload
+that imports `reveal` can read the value. Prefer workload references on 2.14
+fleets; keep entry-level grants for 2.13 hosts or for a single secret set
+that every granted workload should receive unchanged.
 
 ## Configuration
 
@@ -174,7 +268,10 @@ reuse a Cargo cache, and `--offline` when dependencies are already available.
 Coverage includes text and binary values, atomic missing-field errors,
 owner namespace/kind/name/UID isolation, missing owners, ACL rejection,
 egress denial, soft-deleted documents, two replicas sharing one owner,
-withheld grants, and rotation reaching only a new bind. These checks establish
+withheld grants, and rotation reaching only a new bind. Workload references
+are checked separately: a renamed key authenticates the caller, taking the
+whole entry leaves the renamed key absent, and both a workload outside the
+grant and an unknown entry fail to start. These checks establish
 KV v2 compatibility for the tested releases. Raw HTTP peers also check
 truncated bodies, the size limit, invalid JSON, redirect refusal, and deadlines
 for both stalled and trickling responses. The suite does not certify general

@@ -1,0 +1,28 @@
+version: 2.0.0
+# Workload references (wasmCloud 2.14+): the host publishes a catalog entry
+# and a grant; each Workload names the entry with `pluginSecretFrom` and picks
+# what to call its keys. Nothing is declared on `wasmcloud-secrets`.
+secrets:
+  openbao-auth:
+    # A mounted directory containing a file named `token`.
+    dir: /etc/wasmcloud/openbao
+  app-secrets:
+    plugin: openbao
+    keys:
+      # Catalog key -> field in the owner's KV v2 document.
+      db-password: password
+    workloads:
+      - namespace: billing
+        kind: WorkloadDeployment
+        name: api
+        # Optionally also pin uid to the controller object's UID.
+host:
+  plugins:
+    - id: openbao
+      file: ./target/wasm32-wasip2/release/openbao_secret_source.wasm
+      config:
+        address: https://bao.example:8200
+        mount: secret
+        prefix: wasmcloud
+      secretFrom: [openbao-auth]
+      allowedHosts: [https://bao.example:8200]

@@ -1,0 +1,29 @@
+# The caller as a WorkloadDeployment that names the `app-secrets` entry from
+# host-references.yaml (Helm: runtime.hostGroups[].pluginSecrets).
+apiVersion: runtime.wasmcloud.dev/v1alpha1
+kind: WorkloadDeployment
+metadata:
+  name: api
+  namespace: billing
+spec:
+  replicas: 2
+  template:
+    spec:
+      hostInterfaces:
+        - namespace: wasi
+          package: http
+          interfaces:
+            - incoming-handler
+          config:
+            host: api.billing
+      # No wasmcloud:secrets entry under hostInterfaces: the component's own
+      # store/reveal imports bind to whatever this names.
+      pluginSecretFrom:
+        - name: app-secrets
+          keys:
+            - key: db-password
+              as: api-key
+      components:
+        - name: caller
+          # Build example/ and push it with `wash push` to your registry.
+          image: registry.example/openbao-example:0.1.0

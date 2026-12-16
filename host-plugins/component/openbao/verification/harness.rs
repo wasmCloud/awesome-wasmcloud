@@ -2,6 +2,7 @@
 use anyhow::Result;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use wash_runtime::{
+    config_source::PluginSecretSource,
     engine::Engine,
     host::{
         HostApi, HostBuilder,
@@ -9,10 +10,10 @@ use wash_runtime::{
         http::{DynamicRouter, Ingress},
     },
     plugin::{
-        HostPlugin, PluginBindingSet, PluginBindings, PluginSecretRef, RequestingWorkload,
-        SecretConsumer, SecretRequest, SecretSourceError, SecretValue, WorkloadGrant,
-        WorkloadSelector, component_host::ComponentHostPlugin, wasi_config::DynamicConfig,
-        wasmcloud_secrets::WasmcloudSecrets,
+        HostPlugin, PluginBindingSet, PluginBindings, PluginSecretFrom, PluginSecretRef,
+        RequestingWorkload, SecretConsumer, SecretRequest, SecretSourceError, SecretValue,
+        WorkloadGrant, WorkloadSelector, component_host::ComponentHostPlugin,
+        wasi_config::DynamicConfig, wasmcloud_secrets::WasmcloudSecrets,
     },
     types::{LocalResources, Workload, WorkloadOwner, WorkloadStartRequest, WorkloadState},
     wit::WitInterface,
@@ -105,16 +106,15 @@ async fn write(
 }
 
 async fn token(client: &reqwest::Client, address: &str, prefix: &str) -> Result<String> {
-    client.put(format!("{address}/v1/sys/policies/acl/provider"))
+    // One policy per prefix: tests share the backend and run in parallel.
+    client.put(format!("{address}/v1/sys/policies/acl/{prefix}"))
         .header("X-Vault-Token", "fixture-root")
         .json(&serde_json::json!({"policy": format!("path \"secret/data/{prefix}/*\" {{ capabilities = [\"read\"] }}")}))
         .send().await?.error_for_status()?;
     let json: serde_json::Value = client
         .post(format!("{address}/v1/auth/token/create"))
         .header("X-Vault-Token", "fixture-root")
-        .json(
-            &serde_json::json!({"policies": ["provider"], "no_default_policy": true, "ttl": "10m"}),
-        )
+        .json(&serde_json::json!({"policies": [prefix], "no_default_policy": true, "ttl": "10m"}))
         .send()
         .await?
         .error_for_status()?
@@ -165,8 +165,37 @@ fn caller(name: &str, uid: Option<&str>) -> Result<WorkloadStartRequest> {
             annotations: HashMap::new(),
             service: None,
             volumes: vec![],
+            plugin_secrets: vec![],
         },
     })
+}
+
+/// The caller naming `secrets` on the workload itself (`pluginSecretFrom`),
+/// with no `wasmcloud:secrets` host interface: its own WIT imports bind.
+fn caller_naming(
+    name: &str,
+    uid: Option<&str>,
+    secrets: Vec<PluginSecretFrom>,
+) -> Result<WorkloadStartRequest> {
+    let mut request = caller(name, uid)?;
+    request
+        .workload
+        .host_interfaces
+        .retain(|interface| interface.package != "secrets");
+    request.workload.plugin_secrets = secrets;
+    Ok(request)
+}
+
+/// A `pluginSecretFrom` reference: `keys` maps the name the workload sees to
+/// the catalog entry's key. Empty takes every key under the entry's names.
+fn naming(entry: &str, keys: &[(&str, &str)]) -> PluginSecretFrom {
+    PluginSecretFrom {
+        name: entry.into(),
+        keys: keys
+            .iter()
+            .map(|(as_key, key)| (as_key.to_string(), key.to_string()))
+            .collect::<std::collections::BTreeMap<_, _>>(),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -409,6 +438,103 @@ async fn real_openbao_and_vault_compatibility() -> Result<()> {
 
 /// Exercise failure paths using raw HTTP peers, including a valid JSON body
 /// whose declared transport length is incomplete. None may produce a value.
+/// wasmCloud 2.14 workload references: the host catalog grants `app-secrets`
+/// to one owner, and each workload names the entry and picks what to call its
+/// keys. Nothing is declared on `wasmcloud-secrets`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workload_references_select_and_rename_catalog_keys() -> Result<()> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    for backend in ["OPENBAO_ADDR", "VAULT_ADDR"] {
+        let address = std::env::var(backend)?;
+        let prefix = format!("verify-{}", uuid::Uuid::new_v4());
+        write(&client, &address, &prefix, "owner-a", "alpha").await?;
+        write(&client, &address, &prefix, "owner-b", "bravo").await?;
+        let token = token(&client, &address, &prefix).await?;
+        let engine = engine()?;
+        let ingress = Ingress::new(DynamicRouter::default(), "127.0.0.1:0".parse()?).await?;
+        let addr = ingress.addr();
+        let builder = HostBuilder::new()
+            .with_engine(engine.clone())
+            .with_http_handler(Arc::new(ingress))
+            .with_plugin(Arc::new(WasmcloudSecrets::new()))?;
+        let host_ref = builder.host_ref();
+        let plugin = Arc::new(source(&engine, &address, &token, &prefix, true, host_ref).await?);
+        // The entry calls the backend's `password` field `db-password`.
+        let entry = PluginSecretSource::new(
+            "openbao",
+            [("db-password".to_string(), "password".into())],
+            WorkloadGrant::Only(vec![WorkloadSelector::owner(
+                "billing",
+                &WorkloadOwner::new("WorkloadDeployment", "api", "owner-a")?,
+            )]),
+        );
+        let host = builder
+            .with_plugin(plugin)?
+            .with_plugin_bindings(
+                PluginBindings::new()
+                    .with_plugin(PluginBindingSet::new("wasmcloud-secrets"))
+                    .with_secret_catalog([("app-secrets".into(), entry)]),
+            )
+            .build()?
+            .start()
+            .await?;
+
+        // Renamed to the key the caller reads: authenticates with the value.
+        // Taken whole: the caller sees `db-password`, so `api-key` is absent.
+        for (name, reference, credential, status) in [
+            (
+                "renamed",
+                naming("app-secrets", &[("api-key", "db-password")]),
+                "alpha",
+                200,
+            ),
+            ("whole-entry", naming("app-secrets", &[]), "alpha", 404),
+        ] {
+            let started = host
+                .workload_start(caller_naming(name, Some("owner-a"), vec![reference])?)
+                .await?;
+            assert_eq!(
+                started.workload_status.workload_state,
+                WorkloadState::Running,
+                "{name}: {}",
+                started.workload_status.message
+            );
+            let response = client
+                .get(format!("http://{addr}/"))
+                .header("Host", name)
+                .bearer_auth(credential)
+                .send()
+                .await?;
+            assert_eq!(response.status().as_u16(), status, "{name}");
+            let body = response.text().await?;
+            assert!(!body.contains("alpha"), "credential leaked in response");
+        }
+
+        // A different owner, or an entry the host does not serve, fails the
+        // start instead of running without the secret.
+        for (name, uid, entry) in [
+            ("intruder", "owner-b", "app-secrets"),
+            ("unknown", "owner-a", "no-such-entry"),
+        ] {
+            let started = host
+                .workload_start(caller_naming(
+                    name,
+                    Some(uid),
+                    vec![naming(entry, &[("api-key", "db-password")])],
+                )?)
+                .await;
+            let refused = match started {
+                Ok(resp) => resp.workload_status.workload_state != WorkloadState::Running,
+                Err(_) => true,
+            };
+            assert!(refused, "{name} started with a secret it may not have");
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http_completion_limits_and_deadlines() -> Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
