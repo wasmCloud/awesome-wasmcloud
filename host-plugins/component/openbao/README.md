@@ -17,9 +17,7 @@ OpenBao / Vault KV v2 ← wasi:http ← openbao host component
                                   caller workload
 ```
 
-This follows the host-source pattern in the
-[cosmos-data secrets component](https://github.com/cosmonic-enterprise/cosmos-data/tree/main/host-component/secrets-component),
-with a new KV v2 implementation and owner-based scoping. It requires a runtime
+It reads KV v2 documents scoped by each workload's owner. It requires a runtime
 with `host-component-plugins` and `wasi-config` enabled and the owner-aware
 host contract. Tested against wasmCloud
 [v2.14.0](https://github.com/wasmCloud/wasmCloud/releases/tag/v2.14.0)
